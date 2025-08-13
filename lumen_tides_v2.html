@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LUMEN TIDES — v2</title>
+  <style>
+    html, body { margin:0; padding:0; background:#05060a; color:#e6f0ff; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, Apple Color Emoji, Segoe UI Emoji; }
+    #ui { position: fixed; top: 12px; left: 12px; right:12px; display:flex; gap:12px; align-items:center; z-index:10; pointer-events:none; }
+    .pill { pointer-events:auto; background: rgba(12,16,24,0.7); backdrop-filter: blur(6px); border:1px solid rgba(255,255,255,0.08); padding:8px 12px; border-radius:999px; box-shadow: 0 6px 24px rgba(0,0,0,0.35); }
+    .title { font-weight:700; letter-spacing:0.08em; text-transform:uppercase; font-size:12px; opacity:0.9;}
+    .spacer { flex:1; }
+    .btn { cursor:pointer; user-select:none; transition:transform .08s ease; }
+    .btn:active { transform: scale(0.98); }
+    .kbd { background: rgba(255,255,255,0.06); padding: 3px 7px; border-radius:7px; border:1px solid rgba(255,255,255,0.09); font-weight:700; font-size:11px; }
+    #hud { pointer-events:none; position:fixed; bottom:12px; left:12px; right:12px; display:flex; gap:12px; align-items:center; }
+    .bar { height:10px; background: linear-gradient(90deg, #77f 0%, #0ff 100%); border-radius:999px; box-shadow: 0 6px 24px rgba(0,0,0,0.35), 0 0 24px rgba(0,255,255,0.35) inset; }
+    .card { pointer-events:auto; background: rgba(12,16,24,0.75); border:1px solid rgba(255,255,255,0.08); border-radius:18px; padding:12px 14px; box-shadow: 0 8px 28px rgba(0,0,0,0.45); font-size:12px; line-height:1.4; }
+    a { color:#9cf; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div class="pill title">LUMEN TIDES — WEAVE THE LIGHT (v2)</div>
+    <div class="pill">Move: <span class="kbd">W</span><span class="kbd">A</span><span class="kbd">S</span><span class="kbd">D</span> · Dash: <span class="kbd">Shift</span> · Place Warp Pin: <span class="kbd">Click</span> · Recall Pins: <span class="kbd">R</span></div>
+    <div class="spacer"></div>
+    <div class="pill btn" id="restart">Restart</div>
+  </div>
+  <div id="hud">
+    <div class="card" id="info">Collect all Orbs. Pins bend space—use them to curve the tide field and reach the unreachable.</div>
+    <div class="spacer"></div>
+    <div class="card">Score: <span id="score">0</span> · Level <span id="level">1</span></div>
+  </div>
+
+  <!-- p5.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.2/p5.min.js" integrity="sha512-1bKXmsX7f14W8ygYbV3xgJrVQO/Gs5tnS+CD8Jv/8WPaHk+3J0uGQMkH3xR8UoTz0Xnn9N9o33Gq4y6/3gM7DQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+  <script type="x-shader/x-vertex" id="vs">
+    // Correct p5 vertex shader with matrices & texcoords
+    precision mediump float;
+    attribute vec3 aPosition;
+    attribute vec2 aTexCoord;
+    varying vec2 vUv;
+    uniform mat4 uProjectionMatrix;
+    uniform mat4 uModelViewMatrix;
+    void main() {
+      vUv = aTexCoord;
+      gl_Position = uProjectionMatrix * uModelViewMatrix * vec4(aPosition, 1.0);
+    }
+  </script>
+
+  <script type="x-shader/x-fragment" id="fs">
+    precision highp float;
+    varying vec2 vUv;
+    uniform vec2 uRes;
+    uniform float uTime;
+    uniform vec2 uPlayer;
+    uniform vec2 uPins[4];
+    uniform int uPinCount;
+    uniform vec2 uOrbs[16];
+    uniform int uOrbCount;
+
+    float sdCircle(vec2 p, float r){ return length(p)-r; }
+    float smin(float a, float b, float k){ float h = clamp(0.5+0.5*(b-a)/k,0.0,1.0); return mix(b,a,h)-k*h*(1.0-h); }
+
+    float warpField(vec2 p){
+      float f = 0.0;
+      for(int i=0;i<4;i++){
+        if(i>=uPinCount) break;
+        vec2 d = p - uPins[i];
+        float r = length(d);
+        f += 0.12 / (0.08 + r*r);
+      }
+      f += 0.2*sin(p.x*2.5 + uTime*0.9) * cos(p.y*2.0 - uTime*0.7);
+      return f;
+    }
+
+    vec3 palette(float t){
+      return 0.5 + 0.5*cos(6.28318*vec3(0.0,0.15,0.33)*t + vec3(0.0,1.0,2.0));
+    }
+
+    void main(){
+      // Normalized device-ish coords: -1..1; fix aspect on x
+      vec2 uv = vUv*2.0 - 1.0;
+      uv.x *= uRes.x/uRes.y;
+
+      float wf = warpField(uv);
+      vec2 suv = uv + wf * normalize(vec2(sin(uTime*0.2), cos(uTime*0.17))) * 0.12;
+
+      // neon grid
+      vec2 g = fract(suv*6.0) - 0.5;
+      float line = 0.02 / (abs(g.x) + 0.02) + 0.02 / (abs(g.y) + 0.02);
+      float gridGlow = pow(line, 1.3);
+
+      // player glow
+      float pg = 0.0;
+      pg += 0.018 / (sdCircle(suv - uPlayer, 0.04) + 0.02);
+
+      // orb glow
+      float og = 0.0;
+      for(int i=0;i<16;i++){
+        if(i>=uOrbCount) break;
+        og += 0.014 / (sdCircle(suv - uOrbs[i], 0.03 + 0.01*sin(uTime*2.0+float(i))) + 0.02);
+      }
+
+      // pins glow
+      float pins = 0.0;
+      for(int i=0;i<4;i++){
+        if(i>=uPinCount) break;
+        pins += 0.02 / (sdCircle(suv - uPins[i], 0.03) + 0.02);
+      }
+
+      float ca = sin( (suv.x+wf*0.5)*8.0 + uTime*1.6 ) * cos( (suv.y-wf*0.3)*8.0 - uTime*1.2 );
+      ca = smoothstep(0.0,1.0,ca*0.5+0.5);
+
+      vec3 base = mix(vec3(0.02,0.04,0.07), vec3(0.02,0.06,0.10), ca);
+      vec3 glow = palette(wf*1.5 + uTime*0.05) * (gridGlow*0.7 + og*1.2 + pins*0.9 + pg*1.3);
+      vec3 color = base + glow;
+
+      float r = length(uv);
+      color *= 1.0 - smoothstep(0.8, 1.15, r);
+
+      gl_FragColor = vec4(color, 1.0);
+    }
+  </script>
+
+  <script>
+    /* LUMEN TIDES v2 — fixes:
+       - Proper p5 vertex shader with matrices/texcoords (previous build was blank on some browsers)
+       - Correct uniform array setting (uPins, uOrbs)
+       - Robust key handling (lowercased)
+       - Coordinate mapping consistent with shader aspect scaling
+    */
+
+    let shaderProg;
+    let player = { x:0, y:0, vx:0, vy:0, speed:0.008, dash:0, dashing:false };
+    let keys = {};
+    let pins = []; // up to 4
+    let orbs = [];
+    let level = 1;
+    let score = 0;
+    let dashCooldown = 0;
+    const arenaR = 0.92; // arena radius in shader space (with aspect scaling on x)
+
+    function aspect(){ return width/height; }
+    function rand(a,b){ return a + Math.random()*(b-a); }
+
+    function resetLevel(lv=1){
+      level = lv;
+      player.x = 0; player.y = 0; player.vx=0; player.vy=0; player.dash=0; dashCooldown = 0;
+      pins = [];
+      orbs = [];
+      const cnt = Math.min(4 + lv*2, 16);
+      for(let i=0;i<cnt;i++){
+        const r = rand(0.25, arenaR*0.85);
+        const a = rand(0, Math.PI*2);
+        const wob = (i%2===0?1:-1) * 0.08*rand(0.5,1.0);
+        const asp = aspect();
+        orbs.push({ x: Math.cos(a)*r*asp, y: Math.sin(a)*r, wobble:wob, alive:true });
+      }
+      updateHUD();
+    }
+
+    function setup(){
+      const cnv = createCanvas(window.innerWidth, window.innerHeight, WEBGL);
+      cnv.canvas.oncontextmenu = () => false;
+      shaderProg = createShader(document.querySelector('#vs').textContent, document.querySelector('#fs').textContent);
+      noStroke();
+      resetLevel(1);
+      document.getElementById('restart').addEventListener('click', () => {
+        score = 0; resetLevel(1);
+      });
+    }
+
+    function windowResized(){
+      resizeCanvas(window.innerWidth, window.innerHeight);
+    }
+
+    function draw(){
+      const dt = deltaTime/16.666;
+      const a = inputAxis();
+      let spd = player.speed * (player.dashing ? 5.0 : 1.0);
+      player.vx += a.x*spd;
+      player.vy += a.y*spd;
+      player.vx *= 0.92;
+      player.vy *= 0.92;
+      player.x += player.vx*dt;
+      player.y += player.vy*dt;
+
+      // circular bounds in uv-space (x scaled by aspect)
+      const asp = aspect();
+      const rx = player.x/asp;
+      const ry = player.y;
+      const rlen = Math.hypot(rx, ry);
+      if(rlen > arenaR){
+        const nrmx = rx/rlen, nrmy = ry/rlen;
+        const targetx = nrmx*arenaR*asp*0.999;
+        const targety = nrmy*arenaR*0.999;
+        const vx = player.vx, vy = player.vy;
+        player.x = targetx; player.y = targety;
+        // reflect velocity
+        const nx = nrmx*asp, ny = nrmy;
+        const dot = (vx*nx + vy*ny) / (Math.hypot(nx,ny)||1);
+        player.vx -= 1.6*dot*(nx/(Math.hypot(nx,ny)||1));
+        player.vy -= 1.6*dot*(ny/(Math.hypot(nx,ny)||1));
+      }
+
+      if(player.dashing){
+        player.dash -= dt;
+        if(player.dash <= 0){ player.dashing = false; dashCooldown = 40; }
+      }else{
+        if(dashCooldown>0) dashCooldown -= dt;
+      }
+
+      const t = millis()/1000;
+      for(let i=0;i<orbs.length;i++){
+        const o = orbs[i];
+        const ang = Math.atan2(o.y, o.x/asp);
+        const baseR = Math.hypot(o.x/asp, o.y);
+        const a2 = ang + 0.15*dt*(i%2?1:-1);
+        const r2 = baseR + Math.sin(t*1.5 + i)*0.002 + o.wobble*0.002;
+        o.x = Math.cos(a2)*r2*asp;
+        o.y = Math.sin(a2)*r2;
+      }
+
+      for(const o of orbs){
+        if(!o.alive) continue;
+        const dx = (player.x - o.x)/asp;
+        const dy = (player.y - o.y);
+        const d = Math.hypot(dx, dy);
+        if(d < 0.06){
+          o.alive = false;
+          score += 100;
+          flashInfo('+100');
+        }
+      }
+
+      if(orbs.every(o=>!o.alive)){
+        score += 500;
+        resetLevel(level+1);
+        flashInfo('Level Up! +500');
+      }
+
+      shader(shaderProg);
+      shaderProg.setUniform('uRes', [width, height]);
+      shaderProg.setUniform('uTime', t);
+      shaderProg.setUniform('uPlayer', [player.x, player.y]);
+
+      const pinArr = [];
+      for(let i=0;i<4;i++){
+        if(i<pins.length) pinArr.push([pins[i].x, pins[i].y]); else pinArr.push([9999.0,9999.0]);
+      }
+      shaderProg.setUniform('uPins', pinArr);
+      shaderProg.setUniform('uPinCount', pins.length);
+
+      const aliveOrbs = orbs.filter(o=>o.alive).slice(0,16);
+      const orbArr = [];
+      for(let i=0;i<16;i++){
+        if(i<aliveOrbs.length) orbArr.push([aliveOrbs[i].x, aliveOrbs[i].y]); else orbArr.push([9999.0,9999.0]);
+      }
+      shaderProg.setUniform('uOrbs', orbArr);
+      shaderProg.setUniform('uOrbCount', aliveOrbs.length);
+
+      rect(-width/2, -height/2, width, height);
+      resetShader();
+
+      // Draw player dot in screen space
+      push();
+      translate(0,0,1);
+      noStroke();
+      fill(255);
+      const px = map(player.x/asp, -1, 1, -width/2, width/2);
+      const py = map(player.y, -1, 1, -height/2, height/2);
+      circle(px, py, 8);
+      pop();
+
+      updateHUD();
+    }
+
+    function inputAxis(){
+      const k = keys;
+      let ax = 0, ay = 0;
+      if(k['w']) ay -= 1;
+      if(k['s']) ay += 1;
+      if(k['a']) ax -= 1;
+      if(k['d']) ax += 1;
+      const m = Math.hypot(ax,ay)||1;
+      return { x: ax/m, y: ay/m };
+    }
+
+    function mousePressed(){
+      if(mouseButton === LEFT){
+        const asp = aspect();
+        const nx = (mouseX/width)*2 - 1;
+        const ny = (mouseY/height)*2 - 1;
+        const sx = nx*asp;
+        const sy = ny;
+        if(pins.length < 4){
+          pins.push({ x:sx, y:sy });
+        }else{
+          pins.shift();
+          pins.push({ x:sx, y:sy });
+        }
+      }
+    }
+
+    function keyPressed(){
+      const k = (key || '').toLowerCase();
+      keys[k] = true;
+      if(keyCode === SHIFT && !player.dashing && dashCooldown<=0){
+        player.dashing = true;
+        player.dash = 10;
+      }
+      if(k === 'r'){
+        pins = [];
+        flashInfo('Pins recalled');
+      }
+    }
+    function keyReleased(){
+      const k = (key || '').toLowerCase();
+      keys[k] = false;
+    }
+
+    function flashInfo(txt){
+      const el = document.getElementById('info');
+      el.textContent = txt;
+      el.style.opacity = '1';
+      el.style.transition = 'opacity .2s ease';
+      setTimeout(()=>{ el.style.transition='opacity 1.2s ease'; el.style.opacity='0.35'; }, 300);
+    }
+
+    function updateHUD(){
+      document.getElementById('score').textContent = score;
+      document.getElementById('level').textContent = level;
+    }
+  </script>
+</body>
+</html>
